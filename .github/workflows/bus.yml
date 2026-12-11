@@ -1,0 +1,18 @@
+name: bus-alert
+on:
+  schedule:
+    - cron: "0 */5 * * *"
+  workflow_dispatch:
+concurrency:
+  group: bus-alert
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -u bus_alert.py
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          RUN_SECONDS: "19800"
