@@ -70,23 +70,53 @@ def progress(path, lat, lon):
 
 SEEN = []
 RAW = []
+API = "https://api.reclaim.city/transit/v1/buses?system=pune&route=" + ROUTE + "&limit=100"
+REG = ("reg", "registration", "bus", "vehicle", "vehicle_id", "fleet", "id")
+LAT = ("lat", "latitude")
+LON = ("lon", "lng", "longitude")
+AGE = ("fix_age_s", "fix_age_sec", "fix_age", "age_s", "age_sec", "age")
 
 
-def check(paths, vehicles, before, now):
+def pick(d, names, types):
+    for n in names:
+        if isinstance(d.get(n), types) and not isinstance(d.get(n), bool):
+            return d[n]
+    return None
+
+
+def extract(o, parent=None, out=None):
+    """Find every bus-like object (has a latitude and longitude) anywhere in the answer."""
+    out = {} if out is None else out
+    if isinstance(o, dict):
+        lat, lon = pick(o, LAT, (int, float)), pick(o, LON, (int, float))
+        if lat is not None and lon is not None:
+            reg = pick(o, REG, (str, int)) or (pick(parent, REG, (str, int)) if parent else None)
+            age = pick(o, AGE, (int, float))
+            if age is None and parent:
+                age = pick(parent, AGE, (int, float))
+            if reg is not None:
+                out[str(reg)] = (str(reg), lat, lon, age)
+        for v in o.values():
+            extract(v, o, out)
+    elif isinstance(o, list):
+        for v in o:
+            extract(v, parent, out)
+    return list(out.values()) if parent is None else out
+
+
+def check(paths, buses, before, now):
     """Return alerts for buses that were short of the stop and are now past it."""
     alerts = []
-    for v in vehicles:
-        reg, route, lat, lon, fix = v[0], str(v[1]).split(":")[-1], v[2], v[3], v[5]
-        if route == ROUTE:
-            RAW.append(f"{reg} at {lat:.4f},{lon:.4f} fix {int(now - fix)}s old")
-        if route != ROUTE or now - fix > 180:
+    for reg, lat, lon, age in buses:
+        RAW.append(f"{reg} at {lat:.4f},{lon:.4f} fix {age}s old")
+        if age is not None and age > 180:
             continue
         for n, path in enumerate(paths):
             off, done = progress(path, lat, lon)
             if off > 250:
                 continue
             gap = done - path["target"]          # negative = not there yet
-            SEEN.append(f"{reg} {int(gap)}m from stop (negative = not reached), fix {int(now - fix)}s old")
+            SEEN.append(f"{reg} {int(gap)}m from {path['stop']} towards {path['to']} (negative = not reached)")
             key = (reg, n)
             if -2000 < gap < 0:
                 before[key] = now
@@ -109,9 +139,12 @@ def main():
         print("WARNING: NTFY_TOPIC secret is empty or missing; using the default topic")
     while end is None or time.time() < end:
         try:
-            feed = json.loads(get(BASE + "/pune/live/vehicles.json"))
+            raw = get(API)
             SEEN.clear(); RAW.clear()
-            for msg in check(paths, feed["v"], before, time.time()):
+            buses = extract(json.loads(raw))
+            if n == 0 or (not buses and n % 20 == 0):
+                print("API answer starts:", raw[:700].decode("utf-8", "replace"))
+            for msg in check(paths, buses, before, time.time()):
                 print(time.strftime("%H:%M:%S"), msg)
                 get(f"https://ntfy.sh/{TOPIC}", msg.encode(), {"Title": "Bus passed", "Priority": "high"})
             n += 1
