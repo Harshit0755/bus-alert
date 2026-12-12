@@ -68,11 +68,17 @@ def progress(path, lat, lon):
     return best
 
 
+SEEN = []
+RAW = []
+
+
 def check(paths, vehicles, before, now):
     """Return alerts for buses that were short of the stop and are now past it."""
     alerts = []
     for v in vehicles:
         reg, route, lat, lon, fix = v[0], str(v[1]).split(":")[-1], v[2], v[3], v[5]
+        if route == ROUTE:
+            RAW.append(f"{reg} at {lat:.4f},{lon:.4f} fix {int(now - fix)}s old")
         if route != ROUTE or now - fix > 180:
             continue
         for n, path in enumerate(paths):
@@ -80,6 +86,7 @@ def check(paths, vehicles, before, now):
             if off > 250:
                 continue
             gap = done - path["target"]          # negative = not there yet
+            SEEN.append(f"{reg} {int(gap)}m from stop (negative = not reached), fix {int(now - fix)}s old")
             key = (reg, n)
             if -2000 < gap < 0:
                 before[key] = now
@@ -97,12 +104,21 @@ def main():
         print(f"Watching {p['stop']} (towards {p['to']})")
     before = {}
     end = time.time() + RUN_SECONDS if RUN_SECONDS else None
+    n = 0
+    if not os.environ.get("NTFY_TOPIC"):
+        print("WARNING: NTFY_TOPIC secret is empty or missing; using the default topic")
     while end is None or time.time() < end:
         try:
             feed = json.loads(get(BASE + "/pune/live/vehicles.json"))
+            SEEN.clear(); RAW.clear()
             for msg in check(paths, feed["v"], before, time.time()):
                 print(time.strftime("%H:%M:%S"), msg)
                 get(f"https://ntfy.sh/{TOPIC}", msg.encode(), {"Title": "Bus passed", "Priority": "high"})
+            n += 1
+            if n % 4 == 1:
+                print(time.strftime("%H:%M:%S"), f"route {ROUTE} buses in feed: {len(RAW)}; on a watched path: {len(SEEN)}")
+                for line in (SEEN or RAW)[:6]:
+                    print("   ", line)
         except Exception as e:
             print("Retrying after error:", e)
         time.sleep(POLL_SECONDS)
