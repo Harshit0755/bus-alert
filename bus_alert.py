@@ -4,7 +4,7 @@
 1. Install the "ntfy" app and subscribe to the same TOPIC as below.
 2. python3 bus_alert.py   (needs only Python 3.8+; stop with Ctrl+C)
 """
-import csv, io, json, math, os, time, urllib.request, zipfile
+import csv, gzip, io, json, math, os, time, urllib.request, zipfile
 
 ROUTE = "163"
 STOP = "zephyr"               # part of the stop name
@@ -71,9 +71,10 @@ def progress(path, lat, lon):
 SEEN = []
 RAW = []
 API = "https://api.reclaim.city/transit/v1/buses?system=pune&route=" + ROUTE + "&limit=100"
-REG = ("reg", "registration", "bus", "vehicle", "vehicle_id", "fleet", "id")
+REG = ("reg", "registration", "bus", "vehicle", "vehicle_id", "vehicle_number", "vehicle_no", "bus_number",
+       "bus_no", "registration_number", "licensePlate", "fleet", "id")
 LAT = ("lat", "latitude")
-LON = ("lon", "lng", "longitude")
+LON = ("lon", "lng", "long", "longitude")
 AGE = ("fix_age_s", "fix_age_sec", "fix_age", "age_s", "age_sec", "age")
 
 
@@ -84,16 +85,41 @@ def pick(d, names, types):
     return None
 
 
+def tofloat(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def find_reg(d):
+    """Registration in d, or one level down in a nested object."""
+    if not isinstance(d, dict):
+        return None
+    r = pick(d, REG, (str, int))
+    if r is None:
+        for v in d.values():
+            if isinstance(v, dict):
+                r = pick(v, REG, (str, int))
+                if r is not None:
+                    break
+    return r
+
+
 def extract(o, parent=None, out=None):
     """Find every bus-like object (has a latitude and longitude) anywhere in the answer."""
     out = {} if out is None else out
     if isinstance(o, dict):
-        lat, lon = pick(o, LAT, (int, float)), pick(o, LON, (int, float))
+        lat, lon = tofloat(pick(o, LAT, (int, float, str))), tofloat(pick(o, LON, (int, float, str)))
         if lat is not None and lon is not None:
-            reg = pick(o, REG, (str, int)) or (pick(parent, REG, (str, int)) if parent else None)
+            reg = find_reg(o) or find_reg(parent)
             age = pick(o, AGE, (int, float))
             if age is None and parent:
                 age = pick(parent, AGE, (int, float))
+            if age is None:                       # a plain epoch timestamp, as in the Chartr answer
+                ts = tofloat(pick(o, ("timestamp", "ts", "fix_time", "last_updated"), (int, float, str)))
+                if ts and ts > 1e9:
+                    age = time.time() - ts
             if reg is not None:
                 out[str(reg)] = (str(reg), lat, lon, age)
         for v in o.values():
@@ -145,8 +171,43 @@ def from_feed(data, route_ids, now):
     return out
 
 
+CH_URL = "https://prod-pmpml-live-data-api.chartr.in/buses-on-route"
+CH_KEY = os.environ.get("CHARTR_API_KEY")
+CH_UID = os.environ.get("CHARTR_UID")
+CH_SHOWN = set()
+
+
+def post_json(url, body, headers):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read()
+    return gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
+
+
+def from_chartr():
+    """Buses on both directions of ROUTE from the Chartr app's API."""
+    headers = {"x-api-key": CH_KEY, "x-uid": CH_UID, "x-app-version": "28", "x-os-version": "13",
+               "content-type": "application/json; charset=UTF-8", "user-agent": "okhttp/4.11.0"}
+    found = {}
+    for name in (ROUTE + "DOWN", ROUTE + "UP"):
+        try:
+            raw = post_json(CH_URL, {"route_long_name": name}, headers)
+            if name not in CH_SHOWN:
+                CH_SHOWN.add(name)
+                print(f"Chartr answer for {name} starts:", raw[:600].decode("utf-8", "replace"))
+            for bus in extract(json.loads(raw)):
+                found[bus[0]] = bus
+        except Exception as e:
+            print(f"Chartr {name} failed:", e)
+    return list(found.values())
+
+
 def fetch_buses(route_ids):
-    """Map feed first; the reclaim.city API if that fails."""
+    """Chartr first (if its secrets are set), then the map feed, then the reclaim.city API."""
+    if CH_KEY and CH_UID:
+        buses = from_chartr()
+        if buses:
+            return buses, "Chartr"
     try:
         return from_feed(json.loads(get(RT)), route_ids, time.time()), "map feed"
     except Exception as e:
