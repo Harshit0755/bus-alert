@@ -15,4 +15,6 @@ jobs:
       - run: python3 -u bus_alert.py
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          CHARTR_API_KEY: ${{ secrets.CHARTR_API_KEY }}
+          CHARTR_UID: ${{ secrets.CHARTR_UID }}
           RUN_SECONDS: "19800"
