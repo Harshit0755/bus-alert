@@ -44,7 +44,7 @@ def load_paths():
             if STOP.lower() in p[0].lower() and TOWARDS.lower() in pts[-1][0].lower():
                 paths.append({"pts": pts, "along": along, "target": along[i],
                               "stop": p[0], "to": pts[-1][0]})
-    return paths
+    return paths, routes
 
 
 def xy(lat, lon):
@@ -126,8 +126,36 @@ def check(paths, buses, before, now):
     return alerts
 
 
+RT = BASE + "/pune/rt/vehicle_positions.json"
+
+
+def from_feed(data, route_ids, now):
+    """Buses of our route from the GTFS-realtime JSON feed."""
+    out = []
+    for e in data.get("entity", []):
+        v = e.get("vehicle") or {}
+        if str((v.get("trip") or {}).get("routeId")) not in route_ids:
+            continue
+        p = v.get("position") or {}
+        if "latitude" not in p or "longitude" not in p:
+            continue
+        reg = (v.get("vehicle") or {}).get("id") or e.get("id")
+        ts = v.get("timestamp")
+        out.append((str(reg), float(p["latitude"]), float(p["longitude"]), now - int(ts) if ts else None))
+    return out
+
+
+def fetch_buses(route_ids):
+    """Map feed first; the reclaim.city API if that fails."""
+    try:
+        return from_feed(json.loads(get(RT)), route_ids, time.time()), "map feed"
+    except Exception as e:
+        print("Map feed failed:", e)
+    return extract(json.loads(get(API))), "API"
+
+
 def main():
-    paths = load_paths()
+    paths, route_ids = load_paths()
     if not paths:
         raise SystemExit(f"No route {ROUTE} stop matching '{STOP}' in the timetable. Check ROUTE/STOP/TOWARDS.")
     for p in paths:
@@ -139,11 +167,10 @@ def main():
         print("WARNING: NTFY_TOPIC secret is empty or missing; using the default topic")
     while end is None or time.time() < end:
         try:
-            raw = get(API)
             SEEN.clear(); RAW.clear()
-            buses = extract(json.loads(raw))
-            if n == 0 or (not buses and n % 20 == 0):
-                print("API answer starts:", raw[:700].decode("utf-8", "replace"))
+            buses, source = fetch_buses(route_ids)
+            if n == 0:
+                print("Data source:", source)
             for msg in check(paths, buses, before, time.time()):
                 print(time.strftime("%H:%M:%S"), msg)
                 get(f"https://ntfy.sh/{TOPIC}", msg.encode(), {"Title": "Bus passed", "Priority": "high"})
